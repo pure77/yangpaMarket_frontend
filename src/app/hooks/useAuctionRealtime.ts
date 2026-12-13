@@ -48,19 +48,30 @@ export function useAuctionRealtime(auctionId: string): { connectionStatus: Conne
         if (!fresh) {
           return;
         }
-        // 상세가 현재 스토어보다 옛 버전이면 반영하지 않고, 입찰 내역도 교체하지 않는다(spec 5-1).
-        const current = getAppState().auctions.find((a) => a.id === auctionId);
-        if (!isFreshSnapshot(current, fresh)) {
-          return;
-        }
-        setAppState((prev) => ({ ...prev, auctions: upsertAuction(prev.auctions, fresh) }));
-        // 기준 버전이 바뀌었으니 그 이하의 빠진 버전 기록은 버린다.
+        // 스냅샷 version 이하의 빠진 버전 기록은 스냅샷이 새것이든 옛것이든 버린다.
+        // (옛 스냅샷이어도 "그 버전까지는 서버에 반영됐다"는 증거다. 메시지 없는 version 상승이
+        // 구멍으로 남으면 인기 경매에서 2초마다 재조회가 반복된다.)
         const base = versionOf(fresh);
         for (const v of [...missing]) {
           if (v <= base) {
             missing.delete(v);
           }
         }
+        const current = getAppState().auctions.find((a) => a.id === auctionId);
+        if (!isFreshSnapshot(current, fresh)) {
+          // 상세가 스토어보다 옛 버전: 현재가·version은 건드리지 않고(spec 5-1),
+          // 입찰 내역만 bidId 기준으로 병합한다(becomesHighest=false → 기존 isHighest 유지, 새 항목은 false).
+          const olderBids = await repositories.auction.listAuctionBids(auctionId);
+          setAppState((prev) => ({
+            ...prev,
+            bids: olderBids.reduce(
+              (acc, b) => mergeBid(acc, auctionId, { ...b, isHighest: false }, false),
+              prev.bids,
+            ),
+          }));
+          return;
+        }
+        setAppState((prev) => ({ ...prev, auctions: upsertAuction(prev.auctions, fresh) }));
         const serverBids = await repositories.auction.listAuctionBids(auctionId);
         setAppState((prev) => ({
           ...prev,
