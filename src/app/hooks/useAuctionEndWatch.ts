@@ -7,6 +7,7 @@ import { isFreshSnapshot, upsertAuction } from "../state/auctionVersion";
 const FIRST_CHECK_DELAY_MS = 2000; // 마감 후 첫 조회까지
 const RETRY_INTERVAL_MS = 3000; // 이후 조회 간격
 const MAX_ATTEMPTS = 5; // 조회 최대 횟수(실패도 1회로 센다)
+const MAX_TIMEOUT_MS = 2_147_483_647; // setTimeout 최대 지연(2^31-1)
 
 /**
  * 마감 시각 확인 훅 (spec 5-2).
@@ -72,12 +73,22 @@ export function useAuctionEndWatch(auction: Auction | null | undefined): { await
       }
     };
 
+    // [왜] setTimeout 지연이 2^31-1ms(약 24.8일)를 넘으면 브라우저가 거의 0으로 처리해 즉시 실행된다.
+    //      지연을 상한으로 자르고, 깨어났을 때 아직 마감 전이면 다시 예약한다(조회를 시작하지 않는다).
+    const waitForDeadline = () => {
+      schedule(Math.min(Math.max(0, endMs - Date.now()), MAX_TIMEOUT_MS), onDeadline);
+    };
+
     const onDeadline = () => {
+      if (Date.now() < endMs) {
+        waitForDeadline();
+        return;
+      }
       setRenderTick((n) => n + 1); // awaitingResult 재계산
       schedule(FIRST_CHECK_DELAY_MS, () => void attempt());
     };
 
-    schedule(Math.max(0, endMs - Date.now()), onDeadline);
+    waitForDeadline();
 
     return () => {
       disposed = true;
