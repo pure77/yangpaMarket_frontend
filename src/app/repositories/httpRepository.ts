@@ -476,6 +476,7 @@ function normalizeAuction(payload: Record<string, unknown>): Auction {
     highestBidderId: null,
     status: String(payload.status ?? "ACTIVE"),
     startAt,
+    version: payload.version == null ? undefined : Number(payload.version),
   };
 }
 
@@ -576,10 +577,17 @@ const auction: AuctionRepository = {
   // 입찰 내역(공개): 서버가 닉네임을 마스킹해 내려주므로 그대로 사용한다.
   async listAuctionBids(auctionId: string) {
     const data = await requestJson<{
-      content: { maskedNickname: string; price: number; createdAt: string; isHighest: boolean }[];
+      content: {
+        bidId: string;
+        maskedNickname: string;
+        price: number;
+        createdAt: string;
+        isHighest: boolean;
+      }[];
     }>(`/auctions/${auctionId}/bids?page=0&size=50`, { method: "GET" });
-    return (data.content ?? []).map((item, index): Bid => ({
-      id: `${auctionId}-${index}-${item.createdAt}`,
+    return (data.content ?? []).map((item): Bid => ({
+      // 서버 bidId를 항목 id로 쓴다: WS BID_UPDATE의 bidId와 같아 중복 병합이 가능하다.
+      id: item.bidId,
       auctionId,
       bidderId: "", // 서버가 입찰자 식별자를 노출하지 않음(마스킹)
       bidderName: item.maskedNickname,
@@ -597,6 +605,7 @@ const auction: AuctionRepository = {
       currentHighestPrice: number;
       bidCount: number;
       createdAt: string;
+      version: number;
     }>(`/auctions/${input.auctionId}/bids`, {
       method: "POST",
       body: JSON.stringify({ amount: input.amount }),
@@ -613,6 +622,7 @@ const auction: AuctionRepository = {
       currentBid: data.currentHighestPrice,
       bidCount: data.bidCount,
       highestBidderId: input.bidderId,
+      version: data.version,
     };
     const bid: Bid = {
       id: data.bidId,

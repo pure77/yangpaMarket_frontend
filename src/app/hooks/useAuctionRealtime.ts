@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { AuctionEndedMessage, Bid, BidUpdateMessage } from "../domain/types";
 import { repositories } from "../repositories";
 import { subscribeAuction, type ConnectionStatus } from "../repositories/realtimeClient";
-import { setAppState } from "../state/appStore";
+import { getAppState, setAppState } from "../state/appStore";
+import { isFreshSnapshot, isNewerMessage, mergeBid, upsertAuction } from "../state/auctionVersion";
 
 /**
  * 경매 상세 화면용 실시간 구독 훅.
@@ -22,14 +23,15 @@ export function useAuctionRealtime(auctionId: string): { connectionStatus: Conne
     // 연결 직후 호출: 상세(현재가/상태/낙찰자) + 입찰내역을 최신화
     const resync = async () => {
       const fresh = await repositories.auction.getAuctionById(auctionId);
-      if (fresh) {
-        setAppState((prev) => ({
-          ...prev,
-          auctions: prev.auctions.some((a) => a.id === auctionId)
-            ? prev.auctions.map((a) => (a.id === auctionId ? fresh : a))
-            : [fresh, ...prev.auctions],
-        }));
+      if (!fresh) {
+        return;
       }
+      // 상세가 현재 스토어보다 옛 버전이면 반영하지 않고, 입찰 내역도 교체하지 않는다(spec 5-1).
+      const current = getAppState().auctions.find((a) => a.id === auctionId);
+      if (!isFreshSnapshot(current, fresh)) {
+        return;
+      }
+      setAppState((prev) => ({ ...prev, auctions: upsertAuction(prev.auctions, fresh) }));
       const serverBids = await repositories.auction.listAuctionBids(auctionId);
       setAppState((prev) => ({
         ...prev,
@@ -47,49 +49,55 @@ export function useAuctionRealtime(auctionId: string): { connectionStatus: Conne
       },
       onBidUpdate: (msg: BidUpdateMessage) => {
         setAppState((prev) => {
-          // [단조 가드] 현재가는 절대 내려가지 않는다. 늦게 도착했거나 중복된 메시지는 버린다.
-          // 지금은 서버가 락 안에서 발행해 순서가 보장되므로 발동하지 않는다.
-          // 멀티 인스턴스로 전환하면 인스턴스 간 순서가 느슨해져 이 가드가 실제로 일한다.
+          // 서버를 넘는 메시지는 순서가 뒤바뀐다 → version으로 판정(spec 4-1, 5-1).
+          // 현재가·입찰수·version은 더 새 버전일 때만 바꾸고, 입찰 내역은 버전과 무관하게
+          // bidId 기준으로 항상 병합한다(늦게 온 옛 입찰도 실제 입찰이다).
           const current = prev.auctions.find((a) => a.id === auctionId);
-          if (current && msg.currentPrice <= current.currentBid) {
-            return prev;
-          }
+          const newer = isNewerMessage(current, msg.version);
           const newBid: Bid = {
-            id: `${auctionId}-ws-${Date.now()}`,
+            id: msg.bidId,
             auctionId,
             bidderId: "",
             bidderName: msg.maskedBidder,
             amount: msg.currentPrice,
-            createdAt: new Date().toISOString(),
-            isHighest: true,
+            createdAt: msg.bidCreatedAt,
+            isHighest: newer,
           };
           return {
             ...prev,
-            auctions: prev.auctions.map((a) =>
-              a.id === auctionId ? { ...a, currentBid: msg.currentPrice, bidCount: msg.bidCount } : a,
-            ),
-            bids: [
-              newBid,
-              ...prev.bids.map((b) => (b.auctionId === auctionId ? { ...b, isHighest: false } : b)),
-            ],
+            auctions: newer
+              ? prev.auctions.map((a) =>
+                  a.id === auctionId
+                    ? { ...a, currentBid: msg.currentPrice, bidCount: msg.bidCount, version: msg.version }
+                    : a,
+                )
+              : prev.auctions,
+            bids: mergeBid(prev.bids, auctionId, newBid, newer),
           };
         });
       },
       onAuctionEnded: (msg: AuctionEndedMessage) => {
-        setAppState((prev) => ({
-          ...prev,
-          auctions: prev.auctions.map((a) =>
-            a.id === auctionId
-              ? {
-                  ...a,
-                  currentBid: msg.finalPrice,
-                  winnerUserId: msg.winnerId,
-                  // 메시지엔 status가 없으므로 백엔드 close() 규칙을 winnerId 유무로 추론
-                  status: msg.winnerId ? "PAYMENT_PENDING" : "ENDED",
-                }
-              : a,
-          ),
-        }));
+        setAppState((prev) => {
+          const current = prev.auctions.find((a) => a.id === auctionId);
+          if (!isNewerMessage(current, msg.version)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            auctions: prev.auctions.map((a) =>
+              a.id === auctionId
+                ? {
+                    ...a,
+                    version: msg.version,
+                    currentBid: msg.finalPrice,
+                    winnerUserId: msg.winnerId,
+                    // 메시지엔 status가 없으므로 백엔드 close() 규칙을 winnerId 유무로 추론
+                    status: msg.winnerId ? "PAYMENT_PENDING" : "ENDED",
+                  }
+                : a,
+            ),
+          };
+        });
       },
     });
 

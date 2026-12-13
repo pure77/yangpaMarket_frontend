@@ -1,0 +1,51 @@
+import type { Auction, Bid } from "../domain/types";
+
+/**
+ * 경매 version 비교 규칙과 입찰 내역 병합 (spec 5-1).
+ * - WS 메시지는 `>`(엄격히 새것만), REST 스냅샷은 `>=`(같은 버전이면 최신 필드로 교체).
+ * - version이 없는 경매(홈 목록 등)는 -1로 본다.
+ * - 입찰 내역은 현재가 버전과 별개로 bidId 기준으로 병합한다(늦게 온 옛 입찰도 실제 입찰이다).
+ * 비교·반영 규칙은 호출부마다 어긋나지 않도록 이 파일에만 둔다.
+ */
+
+/** 경매의 버전. 경매가 없거나 version이 없으면 -1. */
+export function versionOf(a: Auction | undefined): number {
+  return a?.version ?? -1;
+}
+
+/** WS 메시지용: 현재 버전보다 엄격히 커야 반영한다. */
+export function isNewerMessage(current: Auction | undefined, incomingVersion: number): boolean {
+  return incomingVersion > versionOf(current);
+}
+
+/** REST 스냅샷용: 현재 버전 이상이면 반영한다. */
+export function isFreshSnapshot(current: Auction | undefined, incoming: Auction): boolean {
+  return versionOf(incoming) >= versionOf(current);
+}
+
+/** id가 같으면 교체, 없으면 맨 앞에 추가한다. */
+export function upsertAuction(auctions: Auction[], incoming: Auction): Auction[] {
+  return auctions.some((a) => a.id === incoming.id)
+    ? auctions.map((a) => (a.id === incoming.id ? incoming : a))
+    : [incoming, ...auctions];
+}
+
+/**
+ * 입찰 1건을 내역에 병합한다.
+ * - 같은 id가 이미 있으면 그대로 반환(낙관적 반영과 WS 에코 중복 방지).
+ * - becomesHighest면 그 경매의 기존 항목을 isHighest=false로 바꾼다.
+ * - 그 경매 항목은 createdAt 내림차순으로 정렬한다(늦게 온 항목이 제자리에 들어간다).
+ */
+export function mergeBid(bids: Bid[], auctionId: string, incoming: Bid, becomesHighest: boolean): Bid[] {
+  if (bids.some((b) => b.id === incoming.id)) {
+    return bids;
+  }
+  const others = bids.filter((b) => b.auctionId !== auctionId);
+  const mine = bids
+    .filter((b) => b.auctionId === auctionId)
+    .map((b) => (becomesHighest ? { ...b, isHighest: false } : b));
+  const merged = [incoming, ...mine].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
+  return [...merged, ...others];
+}

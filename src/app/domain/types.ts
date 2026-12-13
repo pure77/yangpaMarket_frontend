@@ -105,6 +105,7 @@ export interface Auction {
   status: string;                 // ACTIVE / ENDED / CANCELLED
   startAt: string;                // 공개 시작 시각 (등록 후 1분 유예)
   imageIds?: string[];            // 서버 이미지 publicId 목록 (images와 동일 순서, 수정 시 필요)
+  version?: number;               // 서버 경매 버전 (없으면 -1로 취급, state/auctionVersion.ts 참조)
 }
 
 /**
@@ -193,6 +194,9 @@ export interface BidUpdateMessage {
   bidCount: number;
   remainingTime: number; // 종료까지 남은 초 (참고용)
   maskedBidder: string;  // 마스킹된 입찰자 닉네임 (서버에서 마스킹)
+  version: number;       // 경매 버전 (서버 간 순서 판정용)
+  bidId: string;         // 입찰 publicId (입찰 내역 항목 id)
+  bidCreatedAt: string;  // 입찰 서버 시각 (ISO LocalDateTime, 존 없음)
 }
 
 /** WS 수신: 경매 종료 broadcast */
@@ -200,6 +204,7 @@ export interface AuctionEndedMessage {
   type: "AUCTION_ENDED";
   finalPrice: number;
   winnerId: string | null; // 낙찰자 publicId (입찰 없으면 null)
+  version: number;         // 경매 버전 (서버 간 순서 판정용)
 }
 
 /** 결제 완료 처리 입력 */

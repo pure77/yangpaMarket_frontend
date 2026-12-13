@@ -1,6 +1,7 @@
 import type { Auction, CreateAuctionInput, UpdateAuctionInput } from "../domain/types";
 import { repositories } from "../repositories";
 import { getAppState, setAppState, useAppSelector } from "../state/appStore";
+import { isFreshSnapshot, isNewerMessage, mergeBid, upsertAuction } from "../state/auctionVersion";
 
 const guestUser = {
   id: "guest-user",
@@ -51,11 +52,13 @@ export function useAuctions() {
     if (existing) return existing;
     const fetched = await repositories.auction.getAuctionById(auctionId);
     if (fetched) {
-      // 기존 목록에서 같은 id를 제거하고 최신 데이터로 교체
-      setAppState((prev) => ({
-        ...prev,
-        auctions: [fetched, ...prev.auctions.filter((item) => item.id !== fetched.id)],
-      }));
+      // 같은 id가 있으면 교체, 없으면 앞에 추가. 현재보다 옛 버전 스냅샷은 반영하지 않는다.
+      setAppState((prev) => {
+        const current = prev.auctions.find((item) => item.id === fetched.id);
+        return isFreshSnapshot(current, fetched)
+          ? { ...prev, auctions: upsertAuction(prev.auctions, fetched) }
+          : prev;
+      });
     }
     return fetched;
   };
@@ -111,16 +114,19 @@ export function useAuctions() {
     // 낙관적 반영: WS BID_UPDATE 에코가 늦거나 순간 끊겨도 입찰자 본인 화면이
     // 즉시 갱신되도록 반환된 경매/입찰을 스토어에 반영한다.
     // (이후 WS 에코/재연결 resync가 서버 최신값으로 덮어써 정합성을 회복한다)
-    setAppState((prev) => ({
-      ...prev,
-      auctions: prev.auctions.map((item) => (item.id === auctionId ? result.auction : item)),
-      bids: [
-        result.bid,
-        ...prev.bids.map((item) =>
-          item.auctionId === auctionId ? { ...item, isHighest: false } : item,
-        ),
-      ],
-    }));
+    // version이 현재보다 새 것일 때만 경매를 바꾼다(WS 에코가 먼저 도착했을 수 있다, spec 5-1).
+    // 내역은 bidId 기준 병합이라 WS 에코와 겹쳐도 한 줄만 생긴다.
+    setAppState((prev) => {
+      const current = prev.auctions.find((item) => item.id === auctionId);
+      const newer = isNewerMessage(current, result.auction.version ?? -1);
+      return {
+        ...prev,
+        auctions: newer
+          ? prev.auctions.map((item) => (item.id === auctionId ? result.auction : item))
+          : prev.auctions,
+        bids: mergeBid(prev.bids, auctionId, result.bid, newer),
+      };
+    });
     return result;
   };
 
