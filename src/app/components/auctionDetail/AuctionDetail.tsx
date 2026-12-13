@@ -5,6 +5,7 @@ import { useAuth } from "../../hooks/useAuth";
 import { getMinutesUntilStart, getRemainingMinutes, useAuctions } from "../../hooks/useAuctions";
 import { formatPrice, formatTimeAgo, formatTimeLeftSmart } from "../../utils/format";
 import { useAuctionRealtime } from "../../hooks/useAuctionRealtime";
+import { useAuctionEndWatch } from "../../hooks/useAuctionEndWatch";
 import { readMinimumBid } from "../../repositories/apiError";
 import { ImageWithFallback } from "../figma/ImageWithFallback";
 import {
@@ -47,6 +48,8 @@ export function AuctionDetail() {
   const auction = getAuctionById(auctionId);
   const bidHistory = getAuctionBids(auctionId);
   const images = auction?.images ?? [];
+  // 마감 시각이 지났는데 아직 ACTIVE면 "마감 · 결과 확인 중"으로 표시하고 서버에 결과를 확인한다.
+  const { awaitingResult } = useAuctionEndWatch(auction);
 
   useEffect(() => {
     // 1초마다 tick을 갱신해 남은 시간 UI를 실시간으로 다시 계산합니다.
@@ -105,7 +108,7 @@ export function AuctionDetail() {
       navigate("/auth");
       return;
     }
-    if (!auction || !isAuctionLive(auction)) {
+    if (!auction || awaitingResult || !isAuctionLive(auction)) {
       setErrorMessage("아직 공개되지 않았거나 종료된 경매입니다.");
       return;
     }
@@ -243,10 +246,12 @@ export function AuctionDetail() {
               </div>
               <div className="text-center">
                 <p className="text-[12px] text-[#888888] mb-1">
-                  {isEnded ? "상태" : live ? "남은 시간" : "공개까지"}
+                  {isEnded || awaitingResult ? "상태" : live ? "남은 시간" : "공개까지"}
                 </p>
                 {isEnded ? (
                   <p className="text-[16px] font-bold text-[#888888]">종료</p>
+                ) : awaitingResult ? (
+                  <p className="text-[14px] font-bold text-[#888888]">마감 · 결과 확인 중</p>
                 ) : live ? (
                   <p className={`text-[16px] font-bold ${isUnderOneHour ? "text-[#FF3B30]" : "text-[#1A1A1A]"}`}>
                     {formatTimeLeftSmart(remainingSeconds)}
@@ -358,6 +363,20 @@ export function AuctionDetail() {
                   {auction.isSold ? "결제 완료" : "경매 종료"}
                 </button>
               )}
+            </div>
+          ) : awaitingResult ? (
+            // 마감 시각 경과 + 아직 ACTIVE: 서버 결과를 확인하는 동안 입찰을 막는다(spec 5-2).
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex-shrink-0">
+                <p className="text-[12px] text-[#888888] mb-0.5">현재가</p>
+                <p className="text-[18px] font-bold text-[#1A1A1A]">{formatPrice(auction.currentBid)}</p>
+              </div>
+              <button
+                disabled
+                className="h-12 px-6 bg-[#E8E8E8] text-[#888888] rounded-[8px] font-bold text-[16px] whitespace-nowrap"
+              >
+                마감 · 결과 확인 중
+              </button>
             </div>
           ) : (
             // 진행 중: 빠른 입찰 칩 + 직접 입력 + 입찰 버튼

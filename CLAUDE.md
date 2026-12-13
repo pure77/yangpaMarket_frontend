@@ -49,7 +49,8 @@ src/
     hooks/
       useAuth.ts
       useAuctions.ts
-      useAuctionRealtime.ts      # 경매 상세 STOMP 구독
+      useAuctionRealtime.ts      # 경매 상세 STOMP 구독 + 버전 구멍 감지
+      useAuctionEndWatch.ts      # 마감 후 결과 확인(REST 재조회)
       useAuctionListPolling.ts   # 홈 목록 포그라운드 폴링
       usePayment.ts
     domain/
@@ -75,6 +76,10 @@ src/
 - mock/http 전환은 `src/app/repositories/index.ts`의 `repositories` 매핑에서 **메서드 단위**로 합니다. 현재 `auth`와 `auction`(CRUD·목록·입찰·입찰 내역)은 http, `auction.listBiddingAuctions`/`listWinningAuctions`/`markAuctionPaid`와 `payment`는 mock입니다.
 - 새 API 연동 시 `httpRepository.ts`를 `contracts.ts`에 맞게 구현한 뒤 `index.ts` 매핑에서 해당 메서드를 http로 바꿉니다.
 - 실시간 갱신은 `realtimeClient.ts` → `useAuctionRealtime` 경로로만 구독합니다. 컴포넌트에서 STOMP 클라이언트를 직접 만들지 않습니다.
+- 실시간 메시지 순서는 `version`으로 판단합니다(`state/auctionVersion.ts`). WS 메시지는 현재보다 클 때(`>`)만, REST 응답은 같거나 클 때(`>=`)만 반영하고, version이 없으면 `-1`로 봅니다. 입찰 내역은 `bidId`로 합치기만 하고(스냅샷도 대체하지 않음), 병합 뒤 `isHighest`는 `markHighest`로 "금액 == 현재가"를 다시 계산합니다.
+- 배포 순서: 백엔드를 먼저 배포하고, 롤백은 프론트를 먼저 되돌린다 — 프론트는 메시지의 version/bidId가 없으면 실시간 갱신을 적용하지 않는다.
+- 버전 구멍 감지: `useAuctionRealtime`이 받은 version이 현재+1보다 크면 1초 기다린 뒤 REST로 한 번 조회합니다(경매당 최소 2초 간격, 동시에 한 건만).
+- 마감 확인: `hooks/useAuctionEndWatch.ts`가 마감 시각이 지나면 AuctionDetail에 "마감 · 결과 확인 중"을 보여주고, 2초 뒤 첫 조회 후 3초 간격으로 최대 5회 REST로 결과를 확인합니다(AUCTION_ENDED 유실 대비).
 - 서버 실패 응답의 `code`/`data`(예: `BID_TOO_LOW`의 `minimumBid`)는 `apiError.ts`를 통해 읽습니다.
 - 상태는 `useAppSelector`로 조회하고, 변경은 repository 로직과 `setAppState`를 통해서만 수행합니다.
 
@@ -135,3 +140,4 @@ src/
 | 2026-09-07 | BID_TOO_LOW 시 유효 입찰가 자동 채움, 가격 단조 가드 | auctionDetail/hooks | 입찰 거절 피드백 개선 |
 | 2026-09-29 | 로컬 개발 전용 테스트 로그인 패널 | login | 다중 사용자 입찰 테스트 |
 | 2026-10-14 | CLAUDE.md/AGENTS.md를 현재 코드 상태에 맞게 갱신 | 문서 | 문서-코드 불일치 해소 |
+| 2026-12-13 | 메시지 version 비교, 버전 구멍 감지, 마감 확인(useAuctionEndWatch) | state/hooks/auctionDetail | 스케일아웃 3단계 |
