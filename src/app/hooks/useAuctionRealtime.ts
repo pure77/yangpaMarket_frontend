@@ -6,7 +6,9 @@ import { getAppState, setAppState } from "../state/appStore";
 import {
   isFreshSnapshot,
   isNewerMessage,
+  markHighest,
   mergeBid,
+  mergeBids,
   missingVersions,
   upsertAuction,
   versionOf,
@@ -20,6 +22,8 @@ const GAP_MIN_INTERVAL_MS = 2000; // 경매당 조회 최소 간격
  * - 마운트 시 /topic/auction/{id} 구독, 언마운트 시 해제.
  * - BID_UPDATE/AUCTION_ENDED를 전역 스토어에 반영.
  * - (재)연결 시 상세+입찰내역을 1회 재조회해 끊긴 동안의 변화를 메운다(갭 보정).
+ * - 입찰 내역은 어떤 경로(WS/스냅샷/내 입찰)로든 bidId로 합치기만 하고 지우지 않는다.
+ *   병합 뒤 isHighest는 "금액 == 스토어의 현재가"로 다시 계산한다(state/auctionVersion.ts).
  */
 export function useAuctionRealtime(auctionId: string): { connectionStatus: ConnectionStatus } {
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>("disconnected");
@@ -58,25 +62,24 @@ export function useAuctionRealtime(auctionId: string): { connectionStatus: Conne
           }
         }
         const current = getAppState().auctions.find((a) => a.id === auctionId);
+        // 입찰 내역은 스냅샷이 새것이든 옛것이든 기존 내역에 bidId로 "합친다"(대체 금지).
+        // 서버가 목록을 만든 뒤 WS로 먼저 들어온 더 새 입찰이 사라지면 안 된다.
+        // 합친 뒤 isHighest는 스토어의 현재가 기준으로 다시 계산한다.
+        const mergeServerBids = async () => {
+          const serverBids = await repositories.auction.listAuctionBids(auctionId);
+          setAppState((prev) => {
+            const price = prev.auctions.find((a) => a.id === auctionId)?.currentBid;
+            const merged = mergeBids(prev.bids, auctionId, serverBids);
+            return { ...prev, bids: price === undefined ? merged : markHighest(merged, auctionId, price) };
+          });
+        };
         if (!isFreshSnapshot(current, fresh)) {
-          // 상세가 스토어보다 옛 버전: 현재가·version은 건드리지 않고(spec 5-1),
-          // 입찰 내역만 bidId 기준으로 병합한다(becomesHighest=false → 기존 isHighest 유지, 새 항목은 false).
-          const olderBids = await repositories.auction.listAuctionBids(auctionId);
-          setAppState((prev) => ({
-            ...prev,
-            bids: olderBids.reduce(
-              (acc, b) => mergeBid(acc, auctionId, { ...b, isHighest: false }, false),
-              prev.bids,
-            ),
-          }));
+          // 상세가 스토어보다 옛 버전: 현재가·version은 건드리지 않는다(spec 5-1).
+          await mergeServerBids();
           return;
         }
         setAppState((prev) => ({ ...prev, auctions: upsertAuction(prev.auctions, fresh) }));
-        const serverBids = await repositories.auction.listAuctionBids(auctionId);
-        setAppState((prev) => ({
-          ...prev,
-          bids: [...serverBids, ...prev.bids.filter((b) => b.auctionId !== auctionId)],
-        }));
+        await mergeServerBids();
       } finally {
         fetching = false;
       }
@@ -119,7 +122,10 @@ export function useAuctionRealtime(auctionId: string): { connectionStatus: Conne
       onStatusChange: (next) => {
         setConnectionStatus(next);
         if (next === "connected" && lastStatusRef.current !== "connected") {
-          void resync(); // disconnected → connected 전이(최초 연결 포함)에서만 보정
+          // disconnected → connected 전이(최초 연결 포함)에서만 보정
+          resync().catch(() => {
+            // 조회 실패: 다음 메시지의 version 구멍 감지나 재연결 때 다시 맞춰진다(갭 경로와 같은 처리).
+          });
         }
         lastStatusRef.current = next;
       },
@@ -138,18 +144,20 @@ export function useAuctionRealtime(auctionId: string): { connectionStatus: Conne
             bidderName: msg.maskedBidder,
             amount: msg.currentPrice,
             createdAt: msg.bidCreatedAt,
-            isHighest: newer,
+            isHighest: false, // 아래 markHighest가 현재가 기준으로 정한다
           };
+          const auctions = newer
+            ? prev.auctions.map((a) =>
+                a.id === auctionId
+                  ? { ...a, currentBid: msg.currentPrice, bidCount: msg.bidCount, version: msg.version }
+                  : a,
+              )
+            : prev.auctions;
+          const price = auctions.find((a) => a.id === auctionId)?.currentBid ?? msg.currentPrice;
           return {
             ...prev,
-            auctions: newer
-              ? prev.auctions.map((a) =>
-                  a.id === auctionId
-                    ? { ...a, currentBid: msg.currentPrice, bidCount: msg.bidCount, version: msg.version }
-                    : a,
-                )
-              : prev.auctions,
-            bids: mergeBid(prev.bids, auctionId, newBid, newer),
+            auctions,
+            bids: markHighest(mergeBid(prev.bids, auctionId, newBid, false), auctionId, price),
           };
         });
       },

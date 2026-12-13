@@ -631,6 +631,7 @@ const auction: AuctionRepository = {
       bidderName: input.bidderName,
       amount: data.price,
       createdAt: data.createdAt,
+      // 호출부(useAuctions.placeBid)가 병합 뒤 markHighest로 다시 계산하므로 이 값은 쓰이지 않는다.
       isHighest: true,
     };
     return { auction, bid };

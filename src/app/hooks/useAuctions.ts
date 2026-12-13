@@ -1,7 +1,7 @@
 import type { Auction, CreateAuctionInput, UpdateAuctionInput } from "../domain/types";
 import { repositories } from "../repositories";
 import { getAppState, setAppState, useAppSelector } from "../state/appStore";
-import { isFreshSnapshot, isNewerMessage, mergeBid, upsertAuction } from "../state/auctionVersion";
+import { isFreshSnapshot, isNewerMessage, markHighest, mergeBid, upsertAuction } from "../state/auctionVersion";
 
 const guestUser = {
   id: "guest-user",
@@ -119,14 +119,15 @@ export function useAuctions() {
     setAppState((prev) => {
       const current = prev.auctions.find((item) => item.id === auctionId);
       const newer = isNewerMessage(current, result.auction.version ?? -1);
+      const auctions = newer
+        ? prev.auctions.map((item) => (item.id === auctionId ? result.auction : item))
+        : prev.auctions;
+      const price = auctions.find((item) => item.id === auctionId)?.currentBid ?? result.auction.currentBid;
       return {
         ...prev,
-        auctions: newer
-          ? prev.auctions.map((item) => (item.id === auctionId ? result.auction : item))
-          : prev.auctions,
-        // isHighest는 반영된(더 새 버전) 입찰에만 true. 더 새 WS 메시지가 먼저 도착했다면
-        // 내 입찰 행(repository가 true로 고정)이 최고가 표시를 중복으로 갖지 않게 newer로 덮어쓴다.
-        bids: mergeBid(prev.bids, auctionId, { ...result.bid, isHighest: newer }, newer),
+        auctions,
+        // isHighest는 병합 뒤 현재가 기준으로 다시 계산한다(repository가 준 true 값은 쓰지 않는다).
+        bids: markHighest(mergeBid(prev.bids, auctionId, { ...result.bid, isHighest: false }, false), auctionId, price),
       };
     });
     return result;
