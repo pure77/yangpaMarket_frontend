@@ -124,7 +124,9 @@ export function useAuctions() {
         auctions: newer
           ? prev.auctions.map((item) => (item.id === auctionId ? result.auction : item))
           : prev.auctions,
-        bids: mergeBid(prev.bids, auctionId, result.bid, newer),
+        // isHighest는 반영된(더 새 버전) 입찰에만 true. 더 새 WS 메시지가 먼저 도착했다면
+        // 내 입찰 행(repository가 true로 고정)이 최고가 표시를 중복으로 갖지 않게 newer로 덮어쓴다.
+        bids: mergeBid(prev.bids, auctionId, { ...result.bid, isHighest: newer }, newer),
       };
     });
     return result;
