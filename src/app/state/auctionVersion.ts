@@ -23,6 +23,22 @@ export function isFreshSnapshot(current: Auction | undefined, incoming: Auction)
   return versionOf(incoming) >= versionOf(current);
 }
 
+/**
+ * 받은 메시지 version 앞에 빠진 버전 목록 (spec 5-3).
+ * - knownVersion < 0이면 기준이 없으므로 구멍을 판단하지 않는다(빈 배열).
+ * - 아니면 knownVersion+1 … incomingVersion-1. 순서가 뒤바뀐 옛 메시지(incoming <= known)는 빈 배열.
+ */
+export function missingVersions(knownVersion: number, incomingVersion: number): number[] {
+  if (knownVersion < 0) {
+    return [];
+  }
+  const missing: number[] = [];
+  for (let v = knownVersion + 1; v < incomingVersion; v++) {
+    missing.push(v);
+  }
+  return missing;
+}
+
 /** id가 같으면 교체, 없으면 맨 앞에 추가한다. */
 export function upsertAuction(auctions: Auction[], incoming: Auction): Auction[] {
   return auctions.some((a) => a.id === incoming.id)
